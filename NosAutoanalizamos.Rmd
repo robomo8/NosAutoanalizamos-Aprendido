@@ -1,0 +1,429 @@
+---
+title: "NosAutoanalizamos"
+author: "Rocio Bono Moreno"
+date: "2026-05-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+#2.Asegúrate que se instalan las librerías necesarias en caso de que no estén instaladas en el ordenador en el que se ejecuta el proyecto.(usa pacman)
+
+```{r}
+if (!require("pacman")) install.packages("pacman")
+pacman::p_load(
+  tidyverse,   # dplyr, ggplot2, tidyr, readr, etc.
+  GGally,      # ggpairs
+  corrplot,    # visualización de correlaciones
+  knitr,       # kable
+  kableExtra   # formateo de tablas
+)
+```
+
+
+#3.Carga el fichero de datos en R y llama datos al data frame obtenido. Este data frame contendrá exclusivamente las columnas con variables y las filas que contengan datos. Se sabe que los datos empiezan en la fila 25 pero NO cuántos alumnos puede haber por lo que la selección de filas con datos debe ser AUTOMÁTICA.
+
+```{r}
+fichero_datos <- "data/NosAutoanalizamos2026.tsv"
+
+raw_full <- read.delim(fichero_datos, header = FALSE, sep = "\t",
+                       stringsAsFactors = FALSE, na.strings = "")
+
+fila_header <- which(apply(raw_full, 1, function(row) any(trimws(row) == "Id")))
+if (length(fila_header) == 0) stop("No se encontró la fila de cabecera con 'Id'")
+fila_header <- fila_header[1]
+
+colnames(raw_full) <- as.character(raw_full[fila_header, ])
+raw <- raw_full[(fila_header + 1):nrow(raw_full), ]
+raw <- raw[, !is.na(colnames(raw)) & trimws(colnames(raw)) != ""]
+
+datos <- raw %>%
+  filter(!is.na(Id) & trimws(Id) != "") %>%
+  as_tibble() %>%
+  mutate(Id = trimws(Id))
+
+```
+
+#4.Elimina al usuario cuyo id es martsobm del conjunto de datos.
+
+```{r}
+datos <- datos %>%
+  filter(Id != "martsobm")
+```
+
+
+#5. Selecciona las columnas  con las calificaciones y adecúalas para que al transformar a tipo numérico los valores sean correctos (recuerda que el separador decimal es el punto). Si alguna calificación es NC se sustituirá por 3. Cualquier otro valor no conocido se sustituirá por NA (por ejemplo "6 y pico", no es un valor conocido).
+
+```{r}
+# Las asignaturas presentes en el fichero
+asignaturas_posibles <- c("ALG", "ANM", "FP", "DCS", "MD")
+asignaturas <- intersect(asignaturas_posibles, colnames(datos))
+
+limpiar_nota <- function(x) {
+  x <- trimws(as.character(x))
+  x <- gsub(",", ".", x)          # separador decimal coma → punto
+  x[toupper(x) == "NC"] <- "3"   # NC → 3  (case-insensitive por si acaso)
+  x[toupper(x) == "NP"] <- NA    # NP → NA
+  x[x == ""] <- NA
+  suppressWarnings(as.numeric(x))
+}
+
+datos <- datos %>%
+  mutate(across(all_of(asignaturas), limpiar_nota))
+
+Notas <- datos %>% select(Id, all_of(asignaturas))
+save(Notas, file = "Notas.Rdata")
+
+cat("Calificaciones limpias (primeras filas):\n")
+print(head(Notas, 10))
+```
+#6. Obtén una tabla de estadísticos de estas variables. Donde en la primera columnas aparezca cada una de las asignaturas y las siguientes columnas se correspondan con los  estadísticos que se indican, en este orden: valor mínimo, percentil25, mediana, valor medio, desviació típica, percentil75, valor máximo. Los resultados se mostrarán con 2 decimales.
+
+```{r}
+estadisticos <- datos %>%
+  select(all_of(asignaturas)) %>%
+  pivot_longer(cols = everything(), names_to = "Asignatura", values_to = "Nota") %>%
+  group_by(Asignatura) %>%
+  summarise(
+    Minimo    = round(min(Nota, na.rm = TRUE), 2),
+    P25       = round(quantile(Nota, 0.25, na.rm = TRUE), 2),
+    Mediana   = round(median(Nota, na.rm = TRUE), 2),
+    Media     = round(mean(Nota, na.rm = TRUE), 2),
+    DesvTip   = round(sd(Nota, na.rm = TRUE), 2),
+    P75       = round(quantile(Nota, 0.75, na.rm = TRUE), 2),
+    Maximo    = round(max(Nota, na.rm = TRUE), 2),
+    .groups = "drop"
+  )
+
+kable(estadisticos,
+      caption = "Estadísticos descriptivos de las calificaciones",
+      col.names = c("Asignatura", "Mínimo", "P25", "Mediana",
+                    "Media", "Desv. Típica", "P75", "Máximo")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE)
+```
+
+
+
+#7. Usa la función ggpairs de la librería GGally y representa las relaciones entre todas las variables.
+
+```{r}
+datos %>%
+  select(all_of(asignaturas)) %>%
+  ggpairs(
+    title = "Relaciones entre calificaciones de las asignaturas",
+    upper = list(continuous = wrap("cor", size = 3, method = "spearman")),
+    lower = list(continuous = wrap("points", alpha = 0.5, size = 1)),
+    diag  = list(continuous = wrap("densityDiag"))
+  ) +
+  theme_bw()
+```
+
+
+#8.Determina las matrices de correlación y covarianza de dichas variables, con las opciones "Spearman" y "Pearson" e indica qué  pares de variables tienen la correlación más alta
+
+```{r}
+notas_num <- datos %>%
+  select(all_of(asignaturas)) %>%
+  drop_na()
+
+#Correlación pearson
+cor_pearson <- cor(notas_num, method = "pearson", use = "pairwise.complete.obs")
+print(round(cor_pearson, 3))
+
+#Correlación spearman
+cor_spearman <- cor(notas_num, method = "spearman", use = "pairwise.complete.obs")
+print(round(cor_spearman, 3))
+
+#Covarianza
+cov_mat <- cov(notas_num, use = "pairwise.complete.obs")
+print(round(cov_mat, 3))
+
+```
+#Visualización correlaciones 8
+```{r}
+par(mfrow = c(1, 2))
+corrplot(cor_pearson,  method = "color", type = "upper", addCoef.col = "black",
+         title = "Pearson",  mar = c(0,0,2,0), tl.cex = 0.9, number.cex = 0.75)
+corrplot(cor_spearman, method = "color", type = "upper", addCoef.col = "black",
+         title = "Spearman", mar = c(0,0,2,0), tl.cex = 0.9, number.cex = 0.75)
+par(mfrow = c(1, 1))
+
+```
+
+Las variables con mayor correlación Pearson son ALG-MD con 0.801, por otra parte, las variables con mayor correlación de Spearman son también ALG-MD con 0.86.
+
+#9. Representa en una misma gráfica los boxplots con las calificaciones obtenidas en las diferentes asignaturas.
+```{r}
+datos %>%
+  select(all_of(asignaturas)) %>%
+  pivot_longer(everything(), names_to = "Asignatura", values_to = "Nota") %>%
+  ggplot(aes(x = Asignatura, y = Nota, fill = Asignatura)) +
+  geom_boxplot(outlier.colour = "red", outlier.shape = 16, alpha = 0.7) +
+  labs(title = "Distribución de calificaciones por asignatura",
+       x = "Asignatura", y = "Calificación") +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+#10. Añade la variable sexo al conjunto de datos y realiza la representación del boxplot de calificaciones por asignatura coloreando según dicha variable.
+
+
+```{r}
+# Añadir variable sexo (Sex ya existe en datos)
+datos_sexo <- datos %>%
+  select(Id, Sex, all_of(asignaturas)) %>%
+  pivot_longer(all_of(asignaturas), names_to = "Asignatura", values_to = "Nota") %>%
+  filter(!is.na(Sex) & Sex %in% c("M", "F"))
+
+ggplot(datos_sexo, aes(x = Asignatura, y = Nota, fill = Sex)) +
+  geom_boxplot(outlier.colour = "red", outlier.shape = 16, alpha = 0.7,
+               position = position_dodge(0.8)) +
+  scale_fill_manual(values = c("F" = "#FF9999", "M" = "#6699CC"),
+                    labels = c("F" = "Femenino", "M" = "Masculino")) +
+  labs(title = "Calificaciones por asignatura y sexo",
+       x = "Asignatura", y = "Calificación", fill = "Sexo") +
+  theme_bw()
+```
+
+#11. Selecciona los alumnos que tengan calificaciones en todas las asignaturas y represéntalas gráficamente.  En el eje X aparecerá el usuario del alumno (girado 90º) y en el eje Y la calificación numérica con un color distinto para cada asignatura. Se mostrará un diagrama de líneas, que una las calificaciones de una misma asignatura para todos los alumnos así como un punto, por asignatura (del mismo color que las líneas), para cada asignatura y alumno
+
+
+```{r}
+# Seleccionar alumnos con notas en TODAS las asignaturas
+datos_completos <- datos %>%
+  select(Id, all_of(asignaturas)) %>%
+  drop_na()
+
+#Visualización
+datos_completos_long <- datos_completos %>%
+  pivot_longer(all_of(asignaturas), names_to = "Asignatura", values_to = "Nota")
+
+ggplot(datos_completos_long, aes(x = Id, y = Nota, color = Asignatura,
+                                  group = Asignatura)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.5) +
+  scale_color_brewer(palette = "Set1") +
+  labs(title = "Calificaciones de alumnos con notas en todas las asignaturas",
+       x = "Alumno", y = "Calificación", color = "Asignatura") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+```
+
+#12.
+```{r}
+
+#Este es el código que tenia anteriormente para leer el fichero, pero ya que no me funcionaba para 2026 porque empezaba desde otra línea y además tenía nuevas columnas como DNI lo he reemplazado por el que hay ahora en el #2.
+
+#1. Definimos el fichero de datos
+fichero_datos <-"data/NosAutoanalizamos2022 - Hoja1.tsv"
+
+# Leer el fichero completo saltando las primeras 25 filas de metadatos
+raw <- read.delim(fichero_datos, header = FALSE, skip = 25,
+                  sep = "\t", stringsAsFactors = FALSE, na.strings = "")
+
+# La primera fila es la cabecera
+colnames(raw) <- as.character(raw[1, ])
+raw <- raw[-1, ]                          # eliminar fila de cabecera
+raw <- raw[, -1]                          # eliminar primera columna vacía
+
+# Selección AUTOMÁTICA de filas con datos: requiere campo Id no vacío
+datos <- raw %>%
+  filter(!is.na(Id) & trimws(Id) != "")
+
+```
+Si comparamos las notas obtenidas en ambos años vemos que en el caso de 2026 la máxima nota fue obtenida en análisis siendo esta un 10, en cambio en 2022 fue álgebra con un 10, y la nota mínima en 2026 es análisis también con 0.08. 
+
+Si comparamos las correlaciones en 2026 la correlación de pearson más alta es entre ALG-FP con 0.67 y la Spearman es también entre estas dos asignaturas con 0.75
+
+#13. Responde a las siguientes preguntas, utilizando los datos del curso 2026.  Ten en cuenta que deberás hacer correcciones en los datos en aquellos casos en los que los valores introducidos contengan errores. Por ejemplo si en las instrucción se indica que para el sexo de nacimiento los valores posibles son M y F, cualquier otro valor deberá ser corregido.  Si la corrección no es posible sustituye por NA. Debes justificar todas las cuestiones con los datos disponibles.
+
+-Preguntas 1-4
+
+```{r}
+# === PREGUNTA 1: Alumno más joven a 01/02/2026 ===
+fecha_ref <- as.Date("2026-02-01")
+
+datos_fecha <- datos %>%
+  mutate(
+    FechaNac_clean = dmy(`FechaNac(DD-MM-YYY)`),
+    Edad_decimal   = as.numeric(difftime(fecha_ref, FechaNac_clean, units = "days")) / 365.25
+  ) %>%
+  filter(!is.na(Edad_decimal))
+
+alumno_joven <- datos_fecha %>%
+  slice_min(Edad_decimal, n = 1) %>%
+  select(Id, FechaNac_clean, Edad_decimal)
+
+print(alumno_joven)
+
+#El alumno más joven es pegilmar con 22.1 años
+
+# === PREGUNTA 2: Cuántos alumnos simultanean trabajo y estudios. ===
+datos_trabajo <- datos %>%
+  mutate(Hwork_num = suppressWarnings(as.numeric(Hwork))) %>%
+  filter(!is.na(Hwork_num) & Hwork_num > 0)
+
+cat("\nAlumnos que trabajan:", nrow(datos_trabajo), "\n")
+
+#Hay 19 personas que estudian y trabajan
+
+# === PREGUNTA 3: Hay más hombres o más mujeres fumadoras. ===
+fumadores <- datos %>%
+  # Corrección: valores válidos de Sex = M y F; Smoke = Si/No
+  mutate(
+    Sex_corr   = ifelse(Sex %in% c("M", "F"), Sex, NA),
+    Smoke_corr = case_when(
+      tolower(trimws(Smoke)) %in% c("si", "sí", "yes") ~ "Si",
+      tolower(trimws(Smoke)) %in% c("no")              ~ "No",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(Smoke_corr == "Si" & !is.na(Sex_corr)) %>%
+  count(Sex_corr, name = "n_fumadores")
+
+print(fumadores)
+
+#Hay 5 hombres que fuman vs 1 mujer que fuma
+
+# === PREGUNTA 4:Cuál es el valor medio y la varianza de la variable Wr.Hnd según el sexo. ===
+datos_wrhnd <- datos %>%
+  mutate(
+    Sex_corr  = ifelse(Sex %in% c("M", "F"), Sex, NA),
+    WrHnd_num = suppressWarnings(as.numeric(Wr.Hnd))
+  ) %>%
+  filter(!is.na(Sex_corr) & !is.na(WrHnd_num)) %>%
+  group_by(Sex_corr) %>%
+  summarise(Media    = round(mean(WrHnd_num), 3),
+            Varianza = round(var(WrHnd_num),  3),
+            .groups  = "drop")
+
+print(datos_wrhnd)
+# En chicas el valor medio es de 18.087 y la varianza de 4.62 en cambio en chicos la media sube hasta 19.97 y la varianza baja a 4.14
+
+
+
+```
+
+-Preguntas 5-6 (relaciones)
+```{r}
+# === PREGUNTA 5: Determina si existe relación entre el sexo y la mano con la que se escribe  (NW.Hnd) ===
+# Para ello utilizamos el Test chi-cuadrado de independencia
+tab_sexo_mano <- datos %>%
+  mutate(
+    Sex_corr   = ifelse(Sex %in% c("M", "F"), Sex, NA),
+    NWHnd_corr = case_when(
+      trimws(NW.Hnd) %in% c("Derecha", "Izquierda") ~ trimws(NW.Hnd),
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(Sex_corr) & !is.na(NWHnd_corr)) %>%
+  with(table(Sex_corr, NWHnd_corr))
+
+chi_test <- chisq.test(tab_sexo_mano)
+print(chi_test)
+
+# === PREGUNTA 6:Existe una relación lineal entre la altura (Height) y la distancia del extremo del meñique al extremo del pulgar de la mano con la que escribimos (Wr.Hnd)===
+
+datos_lm <- datos %>%
+  mutate(
+    Height_num = suppressWarnings(as.numeric(Height)),
+    WrHnd_num  = suppressWarnings(as.numeric(Wr.Hnd))
+  ) %>%
+  filter(!is.na(Height_num) & !is.na(WrHnd_num))
+
+modelo_lm <- lm(Height_num ~ WrHnd_num, data = datos_lm)
+cat("\nModelo lineal Height ~ Wr.Hnd:\n")
+print(summary(modelo_lm))
+
+ggplot(datos_lm, aes(x = WrHnd_num, y = Height_num)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE, color = "blue") +
+  labs(title = "Relación lineal: Altura ~ Palmo de la mano escritora",
+       x = "Wr.Hnd (cm)", y = "Altura (cm)") +
+  theme_bw()
+```
+
+Preguntas 7-8-9 (outliers y imputación)
+
+
+```{r}
+# === PREGUNTA 7:El identificador de Hampel detecta algún outlier en la variable altura. ===
+height_vec <- datos %>%
+  mutate(Height_num = suppressWarnings(as.numeric(Height))) %>%
+  pull(Height_num) %>% na.omit()
+
+mediana_h <- median(height_vec)
+mad_h     <- mad(height_vec)
+k         <- 3  
+
+outliers_hampel <- which(abs(height_vec - mediana_h) > k * mad_h)
+cat("\nIdentificador de Hampel (k=3) en Height:\n")
+cat("Mediana:", mediana_h, " | MAD:", round(mad_h, 3), "\n")
+cat("Límites: [", round(mediana_h - k*mad_h, 2), ",", round(mediana_h + k*mad_h, 2), "]\n")
+if (length(outliers_hampel) == 0) {
+  cat("No se detectan outliers con el identificador de Hampel.\n")
+} else {
+  cat("Outliers detectados en posiciones:", outliers_hampel,
+      "con valores:", height_vec[outliers_hampel], "\n")
+}
+
+# === PREGUNTA 8: Considera la asignatura FP. Si queremos realizar una imputación generalizada usando la media, ¿qué valor deberíamos utilizar ?: ===
+media_FP <- mean(datos$FP, na.rm = TRUE)
+cat("\nValor medio de FP para imputación generalizada:", round(media_FP, 3), "\n")
+
+# === PREGUNTA 9: Define una nueva variable (PulseCat) a partir del ritmo cardíaco (Pulse), con dos valores PulseH, si Pulse>=65 y PulseL si Pulse<65. ¿Qué valores utilizarías para imputar los valores faltantes de las notas de FP, dependiendo del valor de PulseCat (imputación por casos similares) ===
+datos_pulse <- datos %>%
+  mutate(
+    Pulse_num = suppressWarnings(as.numeric(Pulse)),
+    PulseCat  = case_when(
+      Pulse_num >= 65 ~ "PulseH",
+      Pulse_num <  65 ~ "PulseL",
+      TRUE            ~ NA_character_
+    )
+  )
+
+imputacion_FP_PulseCat <- datos_pulse %>%
+  filter(!is.na(PulseCat)) %>%
+  group_by(PulseCat) %>%
+  summarise(Media_FP = round(mean(FP, na.rm = TRUE), 3),
+            n_total   = n(),
+            n_con_FP  = sum(!is.na(FP)),
+            .groups   = "drop")
+
+cat("\nImputación de FP por PulseCat (casos similares):\n")
+print(imputacion_FP_PulseCat)
+cat("→ Alumnos con PulseH y FP faltante: imputar con", 
+    imputacion_FP_PulseCat$Media_FP[imputacion_FP_PulseCat$PulseCat == "PulseH"], "\n")
+cat("→ Alumnos con PulseL y FP faltante: imputar con",
+    imputacion_FP_PulseCat$Media_FP[imputacion_FP_PulseCat$PulseCat == "PulseL"], "\n")
+```
+Pregunta 10
+```{r}
+# === PREGUNTA 10: Ritmo cardíaco y calificación en ALG ===
+datos_alg_pulse <- datos %>%
+  mutate(
+    Pulse_num = suppressWarnings(as.numeric(Pulse)),
+    ALG_num   = suppressWarnings(as.numeric(ALG))
+  ) %>%
+  filter(!is.na(Pulse_num) & !is.na(ALG_num))
+
+cor_alg_pulse <- cor.test(datos_alg_pulse$Pulse_num, datos_alg_pulse$ALG_num,
+                           method = "pearson")
+
+cat("\nCorrelación Pearson entre Pulse y ALG:\n")
+print(cor_alg_pulse)
+
+ggplot(datos_alg_pulse, aes(x = Pulse_num, y = ALG_num)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE, color = "red") +
+  labs(title = "¿Ritmo cardíaco vs Calificación en ALG?",
+       x = "Pulso (lat/min)", y = "ALG") +
+  theme_bw()
+```
+
+
+
+
